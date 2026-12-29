@@ -2,6 +2,11 @@
 
 # Tumio（图苗）v0.3.9
 
+> **系统要求**
+>
+> - 本项目使用基于 MLX 的本地模型，目前**仅支持 macOS 15 及以上**，需要 **Apple Silicon（M1 及以上）**。
+> - 内存 **24GB 起步**（4-bit 模型的最低要求），**推荐 32GB 及以上**；8-bit 模型需 32GB 起，48GB 更从容。
+
 本地 Qwen-Image / FLUX 3 图片生成 macOS 应用，SwiftUI 前端 + Python/MFLUX 后端。
 
 本仓库只包含源码、构建脚本和文档，不包含模型权重。
@@ -125,7 +130,7 @@
 
 压缩包只包含 App 和脚本，不包含模型，也不依赖原开发者的 `chatr_mlx` 路径。朋友需要：
 
-- Apple Silicon（M 系列）Mac，macOS 15+；
+- Apple Silicon（M1 及以上）Mac，macOS 15+；内存 24GB 起步，推荐 32GB 及以上（8-bit 模型需 32GB 起）；
 - 系统里有 **arm64 原生 Python 3.11+**（推荐 3.12 / 3.13），且能联网安装 Python 包；
 - 至少约 4GB 空闲磁盘用于运行环境，另需约 12GB 下载 ChatR Omni 4-bit。
 

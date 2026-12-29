@@ -2,6 +2,11 @@
 
 # Tumio (图苗) v0.3.9
 
+> **System requirements**
+>
+> - Uses local models with MLX; currently supports **macOS 15+ only** and requires **Apple Silicon (M1 or later)**.
+> - **Memory**: 24GB minimum to start (required for 4-bit models), with **32GB or more recommended**; 8-bit models need at least 32GB, and 48GB gives more headroom.
+
 A macOS image-generation app for local Qwen-Image and FLUX 3 models, built with a SwiftUI front end and a Python/MFLUX back end.
 
 The app interface is currently in Chinese; English UI labels in this document are translations for reference. This repository contains source code, build scripts, and documentation only; model weights are not included.
@@ -125,7 +130,7 @@ When attributes from different reference images fall on the same body part, reso
 
 The app archive contains only the app and scripts, not models, and it does not depend on the original developer's `chatr_mlx` path. Friends need:
 
-- An Apple Silicon (M-series) Mac with macOS 15+;
+- An Apple Silicon (M1 or later) Mac with macOS 15+. At least 24GB of unified memory is required, with 32GB+ recommended (8-bit models require 32GB+);
 - **arm64 native Python 3.11+** on the system (3.12 / 3.13 recommended), with network access to install Python packages;
 - At least about 4GB of free disk space for the runtime, plus about 12GB to download ChatR Omni 4-bit.
 
