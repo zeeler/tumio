@@ -106,7 +106,12 @@ struct ModelsSettingsTab: View {
                         Label("重新扫描模型", systemImage: "arrow.clockwise")
                     }
                     .controlSize(.small)
-                    .disabled(model.systemCheckRunning || model.isDownloadingModel || model.isUpdatingModel)
+                    .disabled(
+                        model.systemCheckRunning
+                            || model.isDownloadingModel
+                            || model.isUpdatingModel
+                            || model.appUpdateInstalling
+                    )
                     Spacer()
                     Text("新模型目录：~/Library/Application Support/Tumio/Models/")
                         .font(.caption2)
@@ -353,14 +358,19 @@ struct ModelRowView: View {
                             model.setDefaultModel(spec.id)
                         }
                         .controlSize(.small)
-                        .disabled(model.isGenerating || model.isUpdatingModel)
+                        .disabled(model.isGenerating || model.isUpdatingModel || model.appUpdateInstalling)
                     }
                     if let install, install.isAppManaged, !isDefault {
                         Button("删除", role: .destructive) {
                             confirmDelete = true
                         }
                         .controlSize(.small)
-                        .disabled(model.isGenerating || model.isDownloadingModel || model.isUpdatingModel)
+                        .disabled(
+                            model.isGenerating
+                                || model.isDownloadingModel
+                                || model.isUpdatingModel
+                                || model.appUpdateInstalling
+                        )
                     }
                 } else {
                     Button("下载并安装") {
@@ -371,6 +381,7 @@ struct ModelRowView: View {
                         !fit.canInstall
                             || model.isDownloadingModel
                             || model.isUpdatingModel
+                            || model.appUpdateInstalling
                             || !model.runtimeReady
                     )
                 }
@@ -594,7 +605,11 @@ struct OnboardingView: View {
                     model.runSystemCheck()
                 }
                 .controlSize(.small)
-                .disabled(model.systemCheckRunning || model.isPreparingEnvironment)
+                .disabled(
+                    model.systemCheckRunning
+                        || model.isPreparingEnvironment
+                        || model.appUpdateInstalling
+                )
                 Spacer()
                 if let spec = ModelCatalog.spec(for: model.recommendedModelID) {
                     Text("推荐：\(spec.name)")
@@ -779,7 +794,11 @@ struct RuntimeSetupControls: View {
                         .buttonStyle(.borderedProminent)
                         .tint(Color(hex: "#0F9F8F"))
                         .controlSize(.small)
-                        .disabled(!model.platformSupported || model.isPreparingEnvironment)
+                        .disabled(
+                            !model.platformSupported
+                                || model.isPreparingEnvironment
+                                || model.appUpdateInstalling
+                        )
                         Button("重新查找") {
                             model.refreshPythonCandidates()
                             model.runSystemCheck()

@@ -248,6 +248,10 @@ final class AppModel: ObservableObject {
     @Published var modelUpdateDownloadProgress: Double = 0
     @Published var modelUpdateDownloadStatus = ""
     @Published var modelUpdateDownloadError: String?
+    @Published var availableAppUpdate: AppUpdateRelease?
+    @Published var appUpdateInstalling = false
+    @Published var appUpdateStatus = ""
+    @Published var appUpdateError: String?
     @Published var autoOptimizePrompt = (UserDefaults.standard.object(forKey: "autoOptimizePrompt") as? Bool) ?? true
     @Published var promptWasOptimized = false
     @Published var optimizedPrompt: String?
@@ -293,6 +297,8 @@ final class AppModel: ObservableObject {
     private var updateStagingRoot: URL?
     private var updateJobURL: URL?
     private var updateTargetWasAppManaged = false
+    private var appUpdateTimer: Timer?
+    private var appUpdateCheckInProgress = false
     private var pendingSystemCheck = false
     private var pythonDiscoveryInProgress = false
     private var gpuSampleTimer: Timer?
@@ -322,7 +328,7 @@ final class AppModel: ObservableObject {
 
     var canGenerate: Bool {
         !isGenerating && !activePrompt.isEmpty && references.count <= 6
-            && currentInstall != nil && runtimeReady && !isUpdatingModel
+            && currentInstall != nil && runtimeReady && !isUpdatingModel && !appUpdateInstalling
     }
 
     var runtimeReady: Bool { systemProfile?.runtimeOK == true }
@@ -345,7 +351,8 @@ final class AppModel: ObservableObject {
         modelUpdateTargetModelID != nil && modelUpdateTargetModelID == defaultModelID
     }
     var canCheckModelUpdates: Bool {
-        currentInstall != nil && runtimeReady && !modelUpdateChecking && !isUpdatingModel
+        currentInstall != nil && runtimeReady
+            && !modelUpdateChecking && !isUpdatingModel && !appUpdateInstalling
     }
 
     var promptOptimizationAvailable: Bool {
@@ -633,6 +640,7 @@ final class AppModel: ObservableObject {
         refreshModelState(promptIfNoModel: true)
         refreshPythonCandidates()
         runSystemCheck()
+        startAppUpdateScheduler()
     }
 
     func refreshPythonCandidates() {
@@ -694,7 +702,7 @@ final class AppModel: ObservableObject {
     }
 
     func prepareRuntime() {
-        guard !isPreparingEnvironment else { return }
+        guard !isPreparingEnvironment, !appUpdateInstalling else { return }
         guard platformSupported else {
             environmentSetupError = "当前平台不受支持：Tumio 需要 Apple Silicon（M 系列）Mac。"
             return
@@ -878,7 +886,7 @@ final class AppModel: ObservableObject {
     }
 
     func startModelDownload(_ spec: ModelSpec) {
-        guard !isDownloadingModel, !isUpdatingModel else { return }
+        guard !isDownloadingModel, !isUpdatingModel, !appUpdateInstalling else { return }
         guard installedModels[spec.id] == nil else { return }
         guard runtimeReady else {
             downloadError = "运行环境未就绪，请先在“通用”设置中准备 Python / MLX / MFLUX 环境。"
@@ -1115,7 +1123,7 @@ final class AppModel: ObservableObject {
     }
 
     func checkDefaultModelUpdates() {
-        guard !modelUpdateChecking, !isUpdatingModel else { return }
+        guard !modelUpdateChecking, !isUpdatingModel, !appUpdateInstalling else { return }
         guard let install = currentInstall else {
             modelUpdateError = "请先安装并选择一个默认模型。"
             return
@@ -1305,7 +1313,8 @@ final class AppModel: ObservableObject {
               candidate.compatible,
               let downloads = candidate.downloads,
               !downloads.isEmpty else { return }
-        guard !isGenerating, !isDownloadingModel, !isUpdatingModel, !modelUpdateChecking else { return }
+        guard !isGenerating, !isDownloadingModel, !isUpdatingModel,
+              !modelUpdateChecking, !appUpdateInstalling else { return }
         guard candidate.modelID == defaultModelID,
               let install = currentInstall,
               install.spec.id == candidate.modelID else {
@@ -1620,6 +1629,109 @@ final class AppModel: ObservableObject {
         appendLog("模型更新完成：\(spec.name)")
         refreshModelState(promptIfNoModel: false)
         runSystemCheck()
+    }
+
+    // MARK: - App updates
+
+    private func startAppUpdateScheduler() {
+        guard appUpdateTimer == nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.performScheduledAppUpdateCheck()
+        }
+        let timer = Timer(timeInterval: 4 * 60 * 60, repeats: true) { [weak self] _ in
+            self?.performScheduledAppUpdateCheck()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        appUpdateTimer = timer
+    }
+
+    private func performScheduledAppUpdateCheck() {
+        guard availableAppUpdate == nil,
+              !appUpdateInstalling,
+              !appUpdateCheckInProgress else { return }
+        guard AppUpdateBudget.consume() else { return }
+        guard let currentVersion = AppUpdateService.currentAppVersion() else {
+            appendLog("应用更新检查失败：无法读取当前版本号")
+            return
+        }
+        appUpdateCheckInProgress = true
+        Task { @MainActor [weak self] in
+            do {
+                let release = try await AppUpdateService.latestRelease(currentVersion: currentVersion)
+                self?.finishAppUpdateCheck(release: release, error: nil)
+            } catch {
+                self?.finishAppUpdateCheck(release: nil, error: error)
+            }
+        }
+    }
+
+    private func finishAppUpdateCheck(release: AppUpdateRelease?, error: Error?) {
+        appUpdateCheckInProgress = false
+        if let error {
+            appendLog("应用更新检查失败：\(error.localizedDescription)")
+            return
+        }
+        guard let release else {
+            appendLog("应用更新：已是最新版本")
+            return
+        }
+        availableAppUpdate = release
+        appUpdateTimer?.invalidate()
+        appUpdateTimer = nil
+        appendLog("应用更新：发现新版本 v\(release.versionText)")
+    }
+
+    func installAvailableAppUpdate() {
+        guard let release = availableAppUpdate, !appUpdateInstalling else { return }
+        guard !isGenerating, !isDownloadingModel, !isUpdatingModel, !isPreparingEnvironment else {
+            appUpdateError = "当前正在生成图片或处理模型，请等任务完成后再更新应用。"
+            return
+        }
+        let appURL = AppUpdateService.runningAppBundleURL
+        do {
+            try AppUpdateService.validateInstallLocation(appURL)
+        } catch {
+            appUpdateError = error.localizedDescription
+            return
+        }
+
+        appUpdateError = nil
+        appUpdateInstalling = true
+        appUpdateStatus = "正在下载更新…"
+        appendLog("开始下载应用更新：v\(release.versionText)")
+        Task { @MainActor [weak self] in
+            do {
+                let prepared = try await AppUpdateService.downloadAndPrepare(release: release)
+                guard let self else { return }
+                self.appUpdateStatus = "正在安装更新，Tumio 即将重启…"
+                do {
+                    try AppUpdateService.launchInstaller(
+                        prepared: prepared,
+                        appURL: appURL
+                    )
+                    self.appendLog("应用更新已准备完成，正在重启 Tumio…")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        NSApp.terminate(nil)
+                    }
+                } catch {
+                    try? FileManager.default.removeItem(at: prepared.runRoot)
+                    self.appUpdateInstalling = false
+                    self.appUpdateStatus = ""
+                    self.appUpdateError = error.localizedDescription
+                    self.appendLog("应用更新失败：\(error.localizedDescription)")
+                }
+            } catch {
+                guard let self else { return }
+                self.appUpdateInstalling = false
+                self.appUpdateStatus = ""
+                self.appUpdateError = error.localizedDescription
+                self.appendLog("应用更新失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func clearAppUpdateError() {
+        appUpdateError = nil
     }
 
     func generate() {

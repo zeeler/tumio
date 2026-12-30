@@ -1,6 +1,6 @@
 [简体中文](README.md) | [English](README_EN.md)
 
-# Tumio（图苗）v0.4.0
+# Tumio（图苗）v0.5.0
 
 > **系统要求**
 >
@@ -17,6 +17,7 @@
 - 首次安装先检查 Apple Silicon、统一内存、磁盘和 Python / MLX / MFLUX 运行环境；环境准备好后再选择并下载模型。
 - **模型中心**：已安装/可下载模型列表、设为默认、下载安装进度、取消/续传、删除 App 管理的模型。
 - **模型更新检查**：只检查默认模型的上游提交和同系列新版本；兼容更新可下载并替换，新架构仅提示。
+- **应用自动更新**：启动及运行期间定时检查 GitHub Releases（每天最多 3 次）；发现新版本后在设置按钮旁显示“发现新版本”和“更新”，点击下载、校验并重启升级。
 - **系统检查**：Apple 芯片、CPU/GPU 核数、统一内存、macOS 版本、架构、Metal、磁盘余量、Python/MLX/MFLUX 状态，以及本机推荐模型。
 - **默认模型保护**：默认模型不可用时自动回退到另一个已安装可用模型并提示。
 - 0–6 张参考图；0 张文生图，1–6 张参考图编辑，顺序会影响结果。
@@ -68,6 +69,31 @@
 - 更新结果只保存在本次界面状态中；每次点击“检查更新”都会重新联网查询。检查本身只读取公开元数据，不下载模型权重。
 
 ![模型更新检查](docs/tumio-model-updates-v040.png)
+
+## 应用自动更新
+
+从 v0.5.0 开始，Tumio 通过 GitHub Releases 检查并安装自身更新：
+
+- 启动约 3 秒后检查一次；应用运行期间每 4 小时再检查一次。
+- 启动检查与运行中的定时检查合计，每个自然日最多联网检查 3 次；计数保存在用户偏好中，超过后当天不再请求。
+- 查询 `https://api.github.com/repos/zeeler/tumio/releases`，在稳定版（非 draft、非 prerelease）中选择高于当前版本的最高版本。Tag 使用 `vX.Y.Z`。
+- 有新版本时，在主界面右上角设置按钮旁显示“发现新版本 vX.Y.Z”和“更新”按钮，不使用打断式弹窗。
+- 点击“更新”后下载对应 `Tumio-X.Y.Z.zip`，校验 SHA-256（`Tumio-X.Y.Z.zip.sha256` 或 GitHub asset digest）、Bundle ID、版本号、最低 macOS 版本和 `codesign --verify --deep --strict`；校验通过后由独立的更新助手等待 App 退出，替换当前 `Tumio.app` 并自动重新打开。替换失败会恢复旧版本。
+- 正在生成图片、下载或更新模型、准备运行环境时不会安装更新，点击“更新”会提示稍后再试。下载和安装更新期间也不能开始新的生成或模型操作。
+- 如果 App 位于只读位置（例如 Gatekeeper 的 App Translocation 目录），会提示先把 `Tumio.app` 移到 `Applications` 等可写目录。
+
+**v0.4.0 及更早版本没有内置更新器，需要先手动安装一次 v0.5.0**；之后的新版本才可以通过 App 内“更新”自动安装。
+
+当前包使用 ad-hoc 签名。更新包来自 GitHub Release，并校验发布资产中的 SHA-256 和代码签名完整性；这能防止下载损坏。面向更广用户长期分发时，建议使用稳定的 Developer ID 签名和公证，或引入 Sparkle 的 EdDSA 更新签名来加强发布链校验。
+
+### 发布新版本
+
+`scripts/release.sh` 会构建 App、生成 ZIP 与 `.sha256`、创建并推送 `vX.Y.Z` 标签，并使用已登录的 GitHub CLI 创建 Release（上传 ZIP 和校验文件）：
+
+```bash
+# 先提交版本号和 README 变更并推送到 main
+RELEASE_NOTES_FILE=/path/to/notes.md ./scripts/release.sh
+```
 
 ## 模型存放
 
@@ -183,6 +209,7 @@ open dist/Tumio.app
 
 - `Sources/Tumio/ContentView.swift`：主界面
 - `Sources/Tumio/ModelCatalog.swift`：模型目录、安装校验和 App 管理的模型存储
+- `Sources/Tumio/AppUpdateSupport.swift`：GitHub Release 检查、版本比较、每日次数限制、校验和安全替换
 - `Sources/Tumio/ModelUpdateSupport.swift`：模型更新数据、安装记录和安全替换
 - `Sources/Tumio/ModelUpdateViews.swift`：设置中的模型更新界面
 - `Sources/Tumio/SystemProbe.swift`：macOS 软硬件与 Python/MFLUX 检测
@@ -195,6 +222,7 @@ open dist/Tumio.app
 - `Backend/tumio_model_updates.py`：默认模型的多站更新检查
 - `Backend/tumio_prompt_audit.py`：Qwen 参考图提示词审查指令与结果解析
 - `scripts/make_icon.py`：logo 和 App Icon
+- `scripts/release.sh`：构建、打包、打标签并创建 GitHub Release
 
 ## 许可证
 

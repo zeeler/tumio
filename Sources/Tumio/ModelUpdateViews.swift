@@ -269,6 +269,7 @@ struct ModelUpdateSection: View {
                                 || model.isDownloadingModel
                                 || model.isUpdatingModel
                                 || model.modelUpdateChecking
+                                || model.appUpdateInstalling
                                 || !model.runtimeReady
                         )
                     } else if model.modelUpdateDownloadingID != candidate.id {

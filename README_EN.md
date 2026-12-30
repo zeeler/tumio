@@ -1,6 +1,6 @@
 [English](README_EN.md) | [简体中文](README.md)
 
-# Tumio (图苗) v0.4.0
+# Tumio (图苗) v0.5.0
 
 > **System requirements**
 >
@@ -17,6 +17,7 @@ The app interface is currently in Chinese; English UI labels in this document ar
 - First-run setup checks Apple Silicon, unified memory, disk space, and the Python / MLX / MFLUX runtime; you choose and download a model only after the runtime is ready.
 - **Model Center**: installed and downloadable models, setting the default model, download progress, cancel/resume, and deletion of app-managed models.
 - **Model update check**: checks only the default model's upstream repositories and newer releases in the same series. Compatible updates can be downloaded and replaced; unsupported new architectures are reported without replacing the current model.
+- **Automatic app updates**: checks GitHub Releases at launch and periodically while running (at most 3 checks per day). When a new version is found, it shows “发现新版本” and an “更新” button next to Settings; clicking downloads, verifies, replaces the app, and relaunches it.
 - **System Check**: Apple chip, CPU/GPU core counts, unified memory, macOS version, architecture, Metal, free disk space, Python/MLX/MFLUX status, and a recommended model for this Mac.
 - **Default-model protection**: if the default model is unavailable, the app automatically falls back to another installed, usable model and notifies you.
 - 0–6 reference images: 0 images for text-to-image, 1–6 images for reference-image editing. The order affects the result.
@@ -68,6 +69,31 @@ The **Model update** card at the top of Settings → Model checks only the **cur
 - Update results live only in the current UI state; each **Check for updates** click queries again. The check reads public metadata only and downloads no model weights.
 
 ![Model update check](docs/tumio-model-updates-v040.png)
+
+## Automatic app updates
+
+Starting with v0.5.0, Tumio checks for and installs its own updates through GitHub Releases:
+
+- Checks about 3 seconds after launch and every 4 hours while the app is running.
+- Startup and periodic checks together make at most 3 network checks per calendar day. The count is stored in user preferences; once exhausted, no more checks run until the next day.
+- Queries `https://api.github.com/repos/zeeler/tumio/releases` and selects the highest stable release (not draft, not prerelease) that is newer than the current version. Tags use the form `vX.Y.Z`.
+- When an update exists, the top-right corner of the main window shows **“发现新版本 vX.Y.Z”** and an **“更新”** button next to the Settings button, without an interruptive dialog.
+- Clicking **更新** downloads `Tumio-X.Y.Z.zip` and validates the SHA-256 (`Tumio-X.Y.Z.zip.sha256` or the GitHub asset digest), bundle ID, version, minimum macOS version, and `codesign --verify --deep --strict`. After validation, an independent update helper waits for the app to exit, replaces the current `Tumio.app`, and reopens it. If replacement fails, the previous version is restored.
+- Updates are not installed while the app is generating images, downloading/updating models, or preparing the runtime; clicking **更新** then asks you to try again later. During the update download/install, no new generation or model operation can start.
+- If the app is running from a read-only location (for example a Gatekeeper App Translocation directory), the app tells you to move `Tumio.app` to a writable directory such as Applications first.
+
+**Versions v0.4.0 and earlier do not include the updater**; install v0.5.0 manually once. Later versions can then be installed automatically.
+
+Builds currently use ad-hoc signing. Update packages come from GitHub Releases and are checked with the SHA-256 published in the release assets plus code-signature integrity verification; this protects against damaged downloads. For wider public distribution, use a stable Developer ID signature and notarization, or Sparkle with EdDSA-signed updates for stronger release-chain verification.
+
+### Publishing a release
+
+`scripts/release.sh` builds the app, creates the ZIP and `.sha256`, creates and pushes the `vX.Y.Z` tag, and creates a GitHub Release with the logged-in GitHub CLI (uploading both the ZIP and checksum):
+
+```bash
+# Commit the version and README changes, then push to main first.
+RELEASE_NOTES_FILE=/path/to/notes.md ./scripts/release.sh
+```
 
 ## Model storage
 
@@ -183,6 +209,7 @@ You can change paths from the gear icon in the top-right corner of the app. The 
 
 - `Sources/Tumio/ContentView.swift`: main interface
 - `Sources/Tumio/ModelCatalog.swift`: model catalog, installation validation, and app-managed model storage
+- `Sources/Tumio/AppUpdateSupport.swift`: GitHub release checks, version comparison, daily check limit, validation, and safe replacement
 - `Sources/Tumio/ModelUpdateSupport.swift`: update data, install records, and safe replacement
 - `Sources/Tumio/ModelUpdateViews.swift`: model update UI in Settings
 - `Sources/Tumio/SystemProbe.swift`: macOS hardware/software and Python/MFLUX detection
@@ -195,6 +222,7 @@ You can change paths from the gear icon in the top-right corner of the app. The 
 - `Backend/tumio_model_updates.py`: multi-site update checks for the default model
 - `Backend/tumio_prompt_audit.py`: Qwen reference-prompt review instructions and result parsing
 - `scripts/make_icon.py`: logo and App Icon generation
+- `scripts/release.sh`: build, package, tag, and create a GitHub Release
 
 ## License
 

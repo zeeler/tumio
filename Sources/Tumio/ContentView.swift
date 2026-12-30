@@ -7,12 +7,12 @@ struct ContentView: View {
     @State private var showSettings = false
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0"
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HeaderView(version: appVersion) {
+            HeaderView(version: appVersion, model: model) {
                 showSettings = true
             }
             Divider()
@@ -63,6 +63,7 @@ struct ContentView: View {
 
 struct HeaderView: View {
     let version: String
+    @ObservedObject var model: AppModel
     let onSettings: () -> Void
 
     var body: some View {
@@ -104,6 +105,36 @@ struct HeaderView: View {
                     .background(Color.primary.opacity(0.06), in: Capsule())
             }
             Spacer()
+            if let update = model.availableAppUpdate {
+                HStack(spacing: 8) {
+                    if model.appUpdateInstalling {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(model.appUpdateStatus.isEmpty ? "正在更新应用…" : model.appUpdateStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("发现新版本 v\(update.versionText)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color(hex: "#B45309"))
+                            .lineLimit(1)
+                            .help(update.notes.isEmpty ? update.name : update.notes)
+                        Button("更新") {
+                            model.installAvailableAppUpdate()
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(hex: "#0EA5E9"))
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Color(hex: "#F59E0B").opacity(0.13),
+                    in: Capsule()
+                )
+            }
             Button(action: onSettings) {
                 Image(systemName: "gearshape")
                     .font(.system(size: 15, weight: .medium))
@@ -117,6 +148,21 @@ struct HeaderView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 14)
         .background(.background)
+        .alert(
+            "无法更新 Tumio",
+            isPresented: Binding(
+                get: { model.appUpdateError != nil },
+                set: { newValue in
+                    if !newValue { model.clearAppUpdateError() }
+                }
+            )
+        ) {
+            Button("好") {
+                model.clearAppUpdateError()
+            }
+        } message: {
+            Text(model.appUpdateError ?? "")
+        }
     }
 }
 
