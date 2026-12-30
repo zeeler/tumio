@@ -1,6 +1,6 @@
 [简体中文](README.md) | [English](README_EN.md)
 
-# Tumio（图苗）v0.3.9
+# Tumio（图苗）v0.4.0
 
 > **系统要求**
 >
@@ -16,6 +16,7 @@
 - 启动时扫描已安装的本地模型；没有可用模型时弹出首次安装引导。
 - 首次安装先检查 Apple Silicon、统一内存、磁盘和 Python / MLX / MFLUX 运行环境；环境准备好后再选择并下载模型。
 - **模型中心**：已安装/可下载模型列表、设为默认、下载安装进度、取消/续传、删除 App 管理的模型。
+- **模型更新检查**：只检查默认模型的上游提交和同系列新版本；兼容更新可下载并替换，新架构仅提示。
 - **系统检查**：Apple 芯片、CPU/GPU 核数、统一内存、macOS 版本、架构、Metal、磁盘余量、Python/MLX/MFLUX 状态，以及本机推荐模型。
 - **默认模型保护**：默认模型不可用时自动回退到另一个已安装可用模型并提示。
 - 0–6 张参考图；0 张文生图，1–6 张参考图编辑，顺序会影响结果。
@@ -57,6 +58,16 @@
 - [webmp3/Sakura-FLUX.3-Image-Klein-TextEncoder-Uncensored-GGUF](https://huggingface.co/webmp3/Sakura-FLUX.3-Image-Klein-TextEncoder-Uncensored-GGUF)：另一份只改文本编码器的版本。
 
 这些是 GGUF / llama.cpp 路线，且不是完整图像模型；当前 App 使用 MFLUX 的 MLX q4/q8 权重加载路线，无法直接换用，所以**没有加入模型选择列表**。另外，FLUX Kommunity License 禁止绕过 BFL 的保护措施；部署前需自行确认许可。
+
+## 模型更新检查
+
+“设置 → 模型”顶部的“模型更新”只检查**当前默认模型**，不会批量检查其他已安装模型。检查来源为 Hugging Face、ModelScope、Civitai；当前模型的权重和 LoRA 来自 Hugging Face，同系列官方新版本会同时查询三个站点。
+
+- **当前模型更新**：比较默认模型上游仓库（例如 ChatR Omni 的主模型和 Turbo LoRA）的最新提交，并查找同一微调模型的新仓库/新版本。确认后点击“下载并替换”，App 会先下载到暂存目录，检查通过后替换 App 管理的模型；下载期间暂不能生成图片。替换失败会保留原模型。当前模型来自 `chatr_mlx` 时，新版本会安装到 App 模型目录并优先使用，旧缓存不删除。
+- **同系列新版本**：还会检查官方发布的更高版本，例如 Qwen-Image 系列的新一代模型（如 Qwen-Image-3）或 FLUX 新版本。这类全新版本目前只提示并附模型页面链接，不会直接覆盖现有模型；因为它可能使用新的运行时架构，需要等兼容当前运行时的 MFLUX 版本和 Tumio 适配后才能下载替换，避免替换后无法加载。
+- 更新结果只保存在本次界面状态中；每次点击“检查更新”都会重新联网查询。检查本身只读取公开元数据，不下载模型权重。
+
+![模型更新检查](docs/tumio-model-updates-v040.png)
 
 ## 模型存放
 
@@ -172,6 +183,8 @@ open dist/Tumio.app
 
 - `Sources/Tumio/ContentView.swift`：主界面
 - `Sources/Tumio/ModelCatalog.swift`：模型目录、安装校验和 App 管理的模型存储
+- `Sources/Tumio/ModelUpdateSupport.swift`：模型更新数据、安装记录和安全替换
+- `Sources/Tumio/ModelUpdateViews.swift`：设置中的模型更新界面
 - `Sources/Tumio/SystemProbe.swift`：macOS 软硬件与 Python/MFLUX 检测
 - `Sources/Tumio/PythonEnvironment.swift`：Python 候选发现、独立运行环境安装
 - `Sources/Tumio/ModelCenterViews.swift`：模型列表、系统检查、首次安装引导
@@ -179,6 +192,7 @@ open dist/Tumio.app
 - `Sources/Tumio/SettingsView.swift`：设置三页签
 - `Backend/tumio_backend.py`：按模型、步数和 LoRA 配置加载并生成
 - `Backend/tumio_model_manager.py`：Hugging Face 模型下载
+- `Backend/tumio_model_updates.py`：默认模型的多站更新检查
 - `Backend/tumio_prompt_audit.py`：Qwen 参考图提示词审查指令与结果解析
 - `scripts/make_icon.py`：logo 和 App Icon
 

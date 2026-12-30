@@ -1,6 +1,6 @@
 [English](README_EN.md) | [简体中文](README.md)
 
-# Tumio (图苗) v0.3.9
+# Tumio (图苗) v0.4.0
 
 > **System requirements**
 >
@@ -16,6 +16,7 @@ The app interface is currently in Chinese; English UI labels in this document ar
 - Scans locally installed models at launch and opens the first-run setup guide when no usable model is found.
 - First-run setup checks Apple Silicon, unified memory, disk space, and the Python / MLX / MFLUX runtime; you choose and download a model only after the runtime is ready.
 - **Model Center**: installed and downloadable models, setting the default model, download progress, cancel/resume, and deletion of app-managed models.
+- **Model update check**: checks only the default model's upstream repositories and newer releases in the same series. Compatible updates can be downloaded and replaced; unsupported new architectures are reported without replacing the current model.
 - **System Check**: Apple chip, CPU/GPU core counts, unified memory, macOS version, architecture, Metal, free disk space, Python/MLX/MFLUX status, and a recommended model for this Mac.
 - **Default-model protection**: if the default model is unavailable, the app automatically falls back to another installed, usable model and notifies you.
 - 0–6 reference images: 0 images for text-to-image, 1–6 images for reference-image editing. The order affects the result.
@@ -57,6 +58,16 @@ As of 2026-12-28, no uncensored **complete image model** for FLUX 3 Image Klein 
 - [webmp3/Sakura-FLUX.3-Image-Klein-TextEncoder-Uncensored-GGUF](https://huggingface.co/webmp3/Sakura-FLUX.3-Image-Klein-TextEncoder-Uncensored-GGUF): another text-encoder-only variant.
 
 These are GGUF/llama.cpp variants and are not complete image models. The app uses MFLUX's MLX q4/q8 weight-loading path, so they cannot be used directly and are **not included in the model list**. In addition, the FLUX Kommunity License prohibits circumventing BFL's protection measures; verify the license before deployment.
+
+## Model update check
+
+The **Model update** card at the top of Settings → Model checks only the **current default model**, not all installed models. It queries Hugging Face, ModelScope, and Civitai. The current model's weights and LoRA are hosted on Hugging Face; official releases from the same series are checked across all three sites.
+
+- **Current-model update**: compares the latest commits of the default model's upstream repositories (for example, ChatR Omni's main model and Turbo LoRA) and looks for a newer repository/version of the same fine-tune. After confirmation, **Download and replace** downloads to a staging directory, verifies the files, and then replaces the app-managed model. Image generation is unavailable while the update is running. If replacement fails, the original model is retained. If the current model comes from `chatr_mlx`, the new version is installed into the app's model directory and takes priority; the old cache is not deleted.
+- **Same-series newer versions**: also checks official higher-version releases, such as a new generation in the Qwen-Image family (for example Qwen-Image-3) or a newer FLUX version. These are currently reported with a link to the model page, without overwriting the installed model. A new generation may use a new runtime architecture and needs a compatible MFLUX build plus Tumio support before it can be downloaded and replaced safely.
+- Update results live only in the current UI state; each **Check for updates** click queries again. The check reads public metadata only and downloads no model weights.
+
+![Model update check](docs/tumio-model-updates-v040.png)
 
 ## Model storage
 
@@ -172,6 +183,8 @@ You can change paths from the gear icon in the top-right corner of the app. The 
 
 - `Sources/Tumio/ContentView.swift`: main interface
 - `Sources/Tumio/ModelCatalog.swift`: model catalog, installation validation, and app-managed model storage
+- `Sources/Tumio/ModelUpdateSupport.swift`: update data, install records, and safe replacement
+- `Sources/Tumio/ModelUpdateViews.swift`: model update UI in Settings
 - `Sources/Tumio/SystemProbe.swift`: macOS hardware/software and Python/MFLUX detection
 - `Sources/Tumio/PythonEnvironment.swift`: Python candidate discovery and isolated runtime installation
 - `Sources/Tumio/ModelCenterViews.swift`: model list, system check, and first-run setup guide
@@ -179,6 +192,7 @@ You can change paths from the gear icon in the top-right corner of the app. The 
 - `Sources/Tumio/SettingsView.swift`: three-tab settings window
 - `Backend/tumio_backend.py`: loads and generates according to model, step count, and LoRA configuration
 - `Backend/tumio_model_manager.py`: Hugging Face model downloads
+- `Backend/tumio_model_updates.py`: multi-site update checks for the default model
 - `Backend/tumio_prompt_audit.py`: Qwen reference-prompt review instructions and result parsing
 - `scripts/make_icon.py`: logo and App Icon generation
 

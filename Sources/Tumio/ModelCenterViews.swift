@@ -42,6 +42,8 @@ struct ModelsSettingsTab: View {
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                 )
 
+                ModelUpdateSection(model: model)
+
                 if !model.runtimeReady {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "wrench.and.screwdriver.fill")
@@ -104,7 +106,7 @@ struct ModelsSettingsTab: View {
                         Label("重新扫描模型", systemImage: "arrow.clockwise")
                     }
                     .controlSize(.small)
-                    .disabled(model.systemCheckRunning || model.isDownloadingModel)
+                    .disabled(model.systemCheckRunning || model.isDownloadingModel || model.isUpdatingModel)
                     Spacer()
                     Text("新模型目录：~/Library/Application Support/Tumio/Models/")
                         .font(.caption2)
@@ -351,21 +353,26 @@ struct ModelRowView: View {
                             model.setDefaultModel(spec.id)
                         }
                         .controlSize(.small)
-                        .disabled(model.isGenerating)
+                        .disabled(model.isGenerating || model.isUpdatingModel)
                     }
                     if let install, install.isAppManaged, !isDefault {
                         Button("删除", role: .destructive) {
                             confirmDelete = true
                         }
                         .controlSize(.small)
-                        .disabled(model.isGenerating || model.isDownloadingModel)
+                        .disabled(model.isGenerating || model.isDownloadingModel || model.isUpdatingModel)
                     }
                 } else {
                     Button("下载并安装") {
                         model.startModelDownload(spec)
                     }
                     .controlSize(.small)
-                    .disabled(!fit.canInstall || model.isDownloadingModel || !model.runtimeReady)
+                    .disabled(
+                        !fit.canInstall
+                            || model.isDownloadingModel
+                            || model.isUpdatingModel
+                            || !model.runtimeReady
+                    )
                 }
             }
 

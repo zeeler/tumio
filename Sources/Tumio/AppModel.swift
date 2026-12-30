@@ -235,6 +235,19 @@ final class AppModel: ObservableObject {
     @Published var environmentSetupStatus = ""
     @Published var environmentSetupError: String?
     @Published var downloadEndpointUsed: String?
+    @Published var modelUpdateChecking = false
+    @Published var modelUpdateStatus = ""
+    @Published var modelUpdateError: String?
+    @Published var modelUpdateCandidates: [ModelUpdateCandidate] = []
+    @Published var modelUpdateSources: [ModelUpdateSourceStatus] = []
+    @Published var modelUpdateCheckedAt: Date?
+    @Published var modelUpdateTargetModelID: String?
+    @Published var modelUpdateCurrentChecked = false
+    @Published var modelUpdateInstalledMessage: String?
+    @Published var modelUpdateDownloadingID: String?
+    @Published var modelUpdateDownloadProgress: Double = 0
+    @Published var modelUpdateDownloadStatus = ""
+    @Published var modelUpdateDownloadError: String?
     @Published var autoOptimizePrompt = (UserDefaults.standard.object(forKey: "autoOptimizePrompt") as? Bool) ?? true
     @Published var promptWasOptimized = false
     @Published var optimizedPrompt: String?
@@ -260,6 +273,26 @@ final class AppModel: ObservableObject {
     private var downloadTimer: Timer?
     private var downloadRunID = UUID()
     private var downloadCancellationRequested = false
+    private var updateCheckProcess: Process?
+    private var updateCheckStdoutHandle: FileHandle?
+    private var updateCheckStderrHandle: FileHandle?
+    private var updateCheckStdoutReader: LineReader?
+    private var updateCheckStderrBuffer = LockedText()
+    private var updateCheckRunID = UUID()
+    private var updateCheckReceivedReport = false
+    private var updateDownloadProcess: Process?
+    private var updateDownloadStdoutHandle: FileHandle?
+    private var updateDownloadStderrHandle: FileHandle?
+    private var updateDownloadStdoutReader: LineReader?
+    private var updateDownloadStderrBuffer = LockedText()
+    private var updateDownloadTimer: Timer?
+    private var updateDownloadRunID = UUID()
+    private var updateDownloadCancellationRequested = false
+    private var updateTargetCandidate: ModelUpdateCandidate?
+    private var updateTargetSpec: ModelSpec?
+    private var updateStagingRoot: URL?
+    private var updateJobURL: URL?
+    private var updateTargetWasAppManaged = false
     private var pendingSystemCheck = false
     private var pythonDiscoveryInProgress = false
     private var gpuSampleTimer: Timer?
@@ -289,7 +322,7 @@ final class AppModel: ObservableObject {
 
     var canGenerate: Bool {
         !isGenerating && !activePrompt.isEmpty && references.count <= 6
-            && currentInstall != nil && runtimeReady
+            && currentInstall != nil && runtimeReady && !isUpdatingModel
     }
 
     var runtimeReady: Bool { systemProfile?.runtimeOK == true }
@@ -307,6 +340,13 @@ final class AppModel: ObservableObject {
     var currentModelName: String { currentModel?.name ?? "未安装模型" }
     var stepsOptions: [Int] { currentModel?.supportedSteps ?? [8] }
     var isDownloadingModel: Bool { downloadingModelID != nil }
+    var isUpdatingModel: Bool { modelUpdateDownloadingID != nil }
+    var modelUpdateResultsMatchCurrentModel: Bool {
+        modelUpdateTargetModelID != nil && modelUpdateTargetModelID == defaultModelID
+    }
+    var canCheckModelUpdates: Bool {
+        currentInstall != nil && runtimeReady && !modelUpdateChecking && !isUpdatingModel
+    }
 
     var promptOptimizationAvailable: Bool {
         currentModel?.supportsPromptOptimization == true
@@ -431,6 +471,21 @@ final class AppModel: ObservableObject {
         let projectRoot = URL(fileURLWithPath: dataDirectory).deletingLastPathComponent()
         let fallback = projectRoot.appendingPathComponent("tumio/Backend/tumio_backend.py")
         return FileManager.default.fileExists(atPath: fallback.path) ? fallback : nil
+    }
+
+    private var modelUpdatesScriptURL: URL? {
+        if let url = Bundle.main.url(forResource: "tumio_model_updates", withExtension: "py") {
+            return url
+        }
+        let projectRoot = URL(fileURLWithPath: dataDirectory).deletingLastPathComponent()
+        let fallback = projectRoot.appendingPathComponent("tumio/Backend/tumio_model_updates.py")
+        return FileManager.default.fileExists(atPath: fallback.path) ? fallback : nil
+    }
+
+    private var modelUpdatesRootURL: URL {
+        ModelStore.modelsRoot
+            .deletingLastPathComponent()
+            .appendingPathComponent("ModelUpdates", isDirectory: true)
     }
 
     func appendLog(_ message: String) {
@@ -563,6 +618,13 @@ final class AppModel: ObservableObject {
             return AppDefaults.automaticDownloadEndpoints
         }
         return [value]
+    }
+
+    private var modelUpdateHFEndpoints: [String] {
+        var seen = Set<String>()
+        return (downloadEndpoints + AppDefaults.automaticDownloadEndpoints).filter {
+            seen.insert($0).inserted
+        }
     }
 
     func bootstrap() {
@@ -708,7 +770,11 @@ final class AppModel: ObservableObject {
             chosen = fallback.id
         }
 
+        let previousDefault = defaultModelID
         defaultModelID = chosen
+        if previousDefault != chosen {
+            resetModelUpdateState()
+        }
         if let chosen {
             defaults.set(chosen, forKey: "defaultModelID")
         } else {
@@ -784,18 +850,19 @@ final class AppModel: ObservableObject {
     }
 
     func setDefaultModel(_ id: String) {
-        guard !isGenerating, let install = installedModels[id] else { return }
+        guard !isGenerating, !isUpdatingModel, let install = installedModels[id] else { return }
         defaultModelID = id
         UserDefaults.standard.set(id, forKey: "defaultModelID")
         if !install.spec.supportedSteps.contains(steps) {
             steps = install.spec.defaultSteps
         }
         modelNotice = nil
+        resetModelUpdateState()
         appendLog("默认模型切换为：\(install.spec.name)")
     }
 
     func deleteModel(_ id: String) {
-        guard !isGenerating, id != defaultModelID, let install = installedModels[id] else { return }
+        guard !isGenerating, !isUpdatingModel, id != defaultModelID, let install = installedModels[id] else { return }
         guard install.isAppManaged else {
             appendLog("该模型由 chatr_mlx 管理，App 内不删除：\(install.spec.name)")
             return
@@ -811,7 +878,7 @@ final class AppModel: ObservableObject {
     }
 
     func startModelDownload(_ spec: ModelSpec) {
-        guard !isDownloadingModel else { return }
+        guard !isDownloadingModel, !isUpdatingModel else { return }
         guard installedModels[spec.id] == nil else { return }
         guard runtimeReady else {
             downloadError = "运行环境未就绪，请先在“通用”设置中准备 Python / MLX / MFLUX 环境。"
@@ -1011,6 +1078,7 @@ final class AppModel: ObservableObject {
                 defaultModelID = spec.id
                 if !spec.supportedSteps.contains(steps) { steps = spec.defaultSteps }
             }
+            try? ModelUpdateStore.saveRecord(ModelUpdateStore.recordFromSpec(spec), for: spec)
             refreshModelState(promptIfNoModel: false)
             downloadProgress = 1
             downloadStatus = "已安装：\(spec.name)"
@@ -1031,6 +1099,527 @@ final class AppModel: ObservableObject {
             appendLog("模型下载失败：\(downloadError ?? "")")
         }
         downloadingModelID = nil
+    }
+
+    // MARK: - Model updates
+
+    func resetModelUpdateState() {
+        modelUpdateError = nil
+        modelUpdateStatus = ""
+        modelUpdateCandidates = []
+        modelUpdateSources = []
+        modelUpdateCheckedAt = nil
+        modelUpdateTargetModelID = nil
+        modelUpdateCurrentChecked = false
+        modelUpdateInstalledMessage = nil
+    }
+
+    func checkDefaultModelUpdates() {
+        guard !modelUpdateChecking, !isUpdatingModel else { return }
+        guard let install = currentInstall else {
+            modelUpdateError = "请先安装并选择一个默认模型。"
+            return
+        }
+        let spec = install.spec
+        guard runtimeReady else {
+            modelUpdateError = "运行环境未就绪，请先准备 Python / MLX / MFLUX 环境。"
+            return
+        }
+        guard let scriptURL = modelUpdatesScriptURL else {
+            modelUpdateError = "找不到 tumio_model_updates.py"
+            appendLog(modelUpdateError ?? "")
+            return
+        }
+        let pythonURL = URL(fileURLWithPath: pythonPath)
+        guard FileManager.default.isExecutableFile(atPath: pythonURL.path) else {
+            modelUpdateError = "Python 解释器不存在或不可执行：\(pythonPath)"
+            appendLog(modelUpdateError ?? "")
+            return
+        }
+
+        let downloads = ModelUpdateStore.currentDownloads(for: spec, installed: install)
+        guard !downloads.isEmpty else {
+            modelUpdateError = "当前模型缺少上游仓库信息，无法检查更新。"
+            return
+        }
+        let query = ModelUpdateQuery.make(
+            spec: spec,
+            downloads: downloads,
+            hfEndpoints: modelUpdateHFEndpoints
+        )
+        let updatesRoot = modelUpdatesRootURL
+        let runID = UUID()
+        let jobURL = updatesRoot.appendingPathComponent(
+            "check-\(runID.uuidString).json",
+            isDirectory: false
+        )
+        do {
+            try FileManager.default.createDirectory(at: updatesRoot, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(query)
+            try data.write(to: jobURL, options: .atomic)
+        } catch {
+            modelUpdateError = "无法写入更新检查任务：\(error.localizedDescription)"
+            return
+        }
+
+        modelUpdateChecking = true
+        modelUpdateError = nil
+        modelUpdateStatus = "准备检查更新…"
+        modelUpdateCandidates = []
+        modelUpdateSources = []
+        modelUpdateCheckedAt = nil
+        modelUpdateTargetModelID = spec.id
+        modelUpdateCurrentChecked = false
+        modelUpdateInstalledMessage = nil
+        modelUpdateDownloadError = nil
+        updateCheckRunID = runID
+        updateCheckReceivedReport = false
+        updateCheckStderrBuffer = LockedText()
+
+        let process = Process()
+        process.executableURL = pythonURL
+        process.arguments = [scriptURL.path, jobURL.path]
+        process.currentDirectoryURL = URL(fileURLWithPath: dataDirectory, isDirectory: true)
+        var environment = ProcessInfo.processInfo.environment
+        environment.removeValue(forKey: "HF_HUB_OFFLINE")
+        environment["HF_HOME"] = dataDirectory + "/hf_cache"
+        environment["HF_HUB_DISABLE_XET"] = "1"
+        environment["HF_HUB_DISABLE_TELEMETRY"] = "1"
+        environment["PYTHONUNBUFFERED"] = "1"
+        environment["PYTHONIOENCODING"] = "utf-8"
+        process.environment = environment
+        process.qualityOfService = .utility
+
+        let outputPipe = Pipe()
+        let errorPipe = Pipe()
+        process.standardOutput = outputPipe
+        process.standardError = errorPipe
+        process.standardInput = FileHandle.nullDevice
+        updateCheckStdoutHandle = outputPipe.fileHandleForReading
+        updateCheckStderrHandle = errorPipe.fileHandleForReading
+
+        let stdoutReader = LineReader { [weak self] line in
+            DispatchQueue.main.async { [weak self] in
+                self?.handleModelUpdateEventLine(line, runID: runID)
+            }
+        }
+        updateCheckStdoutReader = stdoutReader
+        let stderrBuffer = updateCheckStderrBuffer
+        let stderrReader = LineReader { line in stderrBuffer.append(line + "\n") }
+        outputPipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if !data.isEmpty { stdoutReader.feed(data) }
+        }
+        errorPipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if !data.isEmpty { stderrReader.feed(data) }
+        }
+        process.terminationHandler = { [weak self] finished in
+            let exitCode = finished.terminationStatus
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                self?.finishModelUpdateCheck(exitCode: exitCode, runID: runID, jobURL: jobURL)
+            }
+        }
+
+        do {
+            try process.run()
+            updateCheckProcess = process
+            appendLog("开始检查模型更新：\(spec.name)")
+        } catch {
+            updateCheckStdoutHandle?.readabilityHandler = nil
+            updateCheckStderrHandle?.readabilityHandler = nil
+            updateCheckStdoutHandle = nil
+            updateCheckStderrHandle = nil
+            updateCheckStdoutReader = nil
+            updateCheckProcess = nil
+            modelUpdateChecking = false
+            modelUpdateStatus = "检查失败"
+            modelUpdateError = "无法启动更新检查：\(error.localizedDescription)"
+            try? FileManager.default.removeItem(at: jobURL)
+            appendLog(modelUpdateError ?? "")
+        }
+    }
+
+    private func handleModelUpdateEventLine(_ line: String, runID: UUID) {
+        guard runID == updateCheckRunID,
+              let data = line.data(using: .utf8),
+              let event = try? JSONDecoder().decode(ModelUpdateEvent.self, from: data) else { return }
+        switch event.type {
+        case "progress":
+            if let message = event.message {
+                modelUpdateStatus = message
+            }
+        case "result":
+            guard let report = event.report else { return }
+            updateCheckReceivedReport = true
+            modelUpdateCandidates = report.candidates
+            modelUpdateSources = report.sources
+            modelUpdateTargetModelID = report.modelID
+            modelUpdateCurrentChecked = report.currentModelChecked
+            let formatter = ISO8601DateFormatter()
+            modelUpdateCheckedAt = formatter.date(from: report.checkedAt) ?? Date()
+            modelUpdateError = nil
+            modelUpdateStatus = "检查完成"
+        case "error":
+            if let message = event.message {
+                modelUpdateError = message
+            }
+        default:
+            break
+        }
+    }
+
+    private func finishModelUpdateCheck(exitCode: Int32, runID: UUID, jobURL: URL) {
+        guard runID == updateCheckRunID else { return }
+        updateCheckStdoutHandle?.readabilityHandler = nil
+        updateCheckStderrHandle?.readabilityHandler = nil
+        updateCheckStdoutReader?.flush()
+        updateCheckStdoutHandle = nil
+        updateCheckStderrHandle = nil
+        updateCheckStdoutReader = nil
+        updateCheckProcess = nil
+        modelUpdateChecking = false
+        try? FileManager.default.removeItem(at: jobURL)
+
+        if updateCheckReceivedReport {
+            modelUpdateStatus = "检查完成"
+            appendLog("模型更新检查完成：发现 \(modelUpdateCandidates.count) 个更新提示")
+        } else {
+            if modelUpdateError == nil {
+                let tail = updateCheckStderrBuffer
+                    .tail(900)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                modelUpdateError = exitCode == 0
+                    ? "更新检查没有返回结果"
+                    : (tail.isEmpty ? "更新检查进程退出（\(exitCode)）" : String(tail.suffix(300)))
+            }
+            modelUpdateStatus = "检查失败"
+            appendLog("模型更新检查失败：\(modelUpdateError ?? "")")
+        }
+    }
+
+    func startModelUpdate(_ candidate: ModelUpdateCandidate) {
+        guard candidate.kind == .current,
+              candidate.compatible,
+              let downloads = candidate.downloads,
+              !downloads.isEmpty else { return }
+        guard !isGenerating, !isDownloadingModel, !isUpdatingModel, !modelUpdateChecking else { return }
+        guard candidate.modelID == defaultModelID,
+              let install = currentInstall,
+              install.spec.id == candidate.modelID else {
+            modelUpdateDownloadError = "默认模型已经变化，请重新检查更新。"
+            return
+        }
+        let spec = install.spec
+        let expectedSubdirectories = Set(spec.downloads.map(\.subdirectory))
+        let providedSubdirectories = Set(downloads.map(\.subdirectory))
+        guard expectedSubdirectories == providedSubdirectories else {
+            modelUpdateDownloadError = "更新包的文件目录与当前模型不匹配，已取消替换。"
+            return
+        }
+        guard runtimeReady else {
+            modelUpdateDownloadError = "运行环境未就绪，请先准备 Python / MLX / MFLUX 环境。"
+            return
+        }
+        guard let modelManagerURL = Bundle.main.url(
+            forResource: "tumio_model_manager",
+            withExtension: "py"
+        ) else {
+            modelUpdateDownloadError = "找不到 tumio_model_manager.py"
+            appendLog(modelUpdateDownloadError ?? "")
+            return
+        }
+        let pythonURL = URL(fileURLWithPath: pythonPath)
+        guard FileManager.default.isExecutableFile(atPath: pythonURL.path) else {
+            modelUpdateDownloadError = "Python 解释器不存在或不可执行：\(pythonPath)"
+            appendLog(modelUpdateDownloadError ?? "")
+            return
+        }
+
+        let estimatedBytes = max(candidate.estimatedBytes ?? 0, spec.downloadBytes)
+        let buffer: Int64 = 2_147_483_648
+        let freeDisk = SystemProbe.freeDiskBytes()
+        guard freeDisk >= estimatedBytes + buffer else {
+            modelUpdateDownloadError = "磁盘空间不足：还需要约 \(ByteCountFormatter.string(fromByteCount: estimatedBytes, countStyle: .decimal))，并保留 2GB 余量"
+            return
+        }
+
+        let updatesRoot = modelUpdatesRootURL
+        let runID = UUID()
+        let stagingRoot = updatesRoot.appendingPathComponent(
+            "staging-\(runID.uuidString)",
+            isDirectory: true
+        )
+        let jobURL = updatesRoot.appendingPathComponent(
+            "update-\(runID.uuidString).json",
+            isDirectory: false
+        )
+        do {
+            try FileManager.default.createDirectory(at: updatesRoot, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: stagingRoot.path) {
+                try FileManager.default.removeItem(at: stagingRoot)
+            }
+            try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+            let jobDownloads: [[String: Any]] = downloads.map { source in
+                let localDir = stagingRoot.appendingPathComponent(source.subdirectory, isDirectory: true)
+                var entry: [String: Any] = [
+                    "repo_id": source.repoID,
+                    "revision": source.revision,
+                    "local_dir": localDir.path
+                ]
+                entry["allow_patterns"] = source.allowPatterns ?? NSNull()
+                return entry
+            }
+            let job: [String: Any] = [
+                "model_id": spec.id,
+                "downloads": jobDownloads,
+                "endpoints": downloadEndpoints
+            ]
+            let data = try JSONSerialization.data(withJSONObject: job, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: jobURL, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: stagingRoot)
+            modelUpdateDownloadError = "无法创建模型更新任务：\(error.localizedDescription)"
+            return
+        }
+
+        updateDownloadTimer?.invalidate()
+        updateDownloadTimer = nil
+        updateDownloadRunID = runID
+        updateTargetCandidate = candidate
+        updateTargetSpec = spec
+        updateStagingRoot = stagingRoot
+        updateJobURL = jobURL
+        updateTargetWasAppManaged = install.isAppManaged
+        updateDownloadCancellationRequested = false
+        updateDownloadStderrBuffer = LockedText()
+        modelUpdateDownloadingID = candidate.id
+        modelUpdateDownloadProgress = 0
+        modelUpdateDownloadStatus = "准备下载模型更新…"
+        modelUpdateDownloadError = nil
+        modelUpdateInstalledMessage = nil
+
+        let process = Process()
+        process.executableURL = pythonURL
+        process.arguments = [modelManagerURL.path, jobURL.path]
+        process.currentDirectoryURL = URL(fileURLWithPath: dataDirectory, isDirectory: true)
+        var environment = ProcessInfo.processInfo.environment
+        environment.removeValue(forKey: "HF_HUB_OFFLINE")
+        environment["HF_HOME"] = dataDirectory + "/hf_cache"
+        environment["HF_HUB_DISABLE_XET"] = "1"
+        environment["HF_HUB_DISABLE_TELEMETRY"] = "1"
+        environment["PYTHONUNBUFFERED"] = "1"
+        environment["PYTHONIOENCODING"] = "utf-8"
+        process.environment = environment
+        process.qualityOfService = .utility
+
+        let outputPipe = Pipe()
+        let errorPipe = Pipe()
+        process.standardOutput = outputPipe
+        process.standardError = errorPipe
+        process.standardInput = FileHandle.nullDevice
+        updateDownloadStdoutHandle = outputPipe.fileHandleForReading
+        updateDownloadStderrHandle = errorPipe.fileHandleForReading
+
+        let stdoutReader = LineReader { [weak self] line in
+            DispatchQueue.main.async { [weak self] in
+                self?.handleModelUpdateDownloadLine(line)
+            }
+        }
+        updateDownloadStdoutReader = stdoutReader
+        let stderrBuffer = updateDownloadStderrBuffer
+        let stderrReader = LineReader { line in stderrBuffer.append(line + "\n") }
+        outputPipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if !data.isEmpty { stdoutReader.feed(data) }
+        }
+        errorPipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if !data.isEmpty { stderrReader.feed(data) }
+        }
+        process.terminationHandler = { [weak self] finished in
+            let exitCode = finished.terminationStatus
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                self?.finishModelUpdateDownload(exitCode: exitCode, runID: runID)
+            }
+        }
+
+        do {
+            try process.run()
+            updateDownloadProcess = process
+            appendLog("开始下载模型更新：\(spec.name)")
+            updateDownloadTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                self?.refreshModelUpdateDownloadProgress()
+            }
+        } catch {
+            updateDownloadStdoutHandle?.readabilityHandler = nil
+            updateDownloadStderrHandle?.readabilityHandler = nil
+            updateDownloadStdoutHandle = nil
+            updateDownloadStderrHandle = nil
+            updateDownloadStdoutReader = nil
+            updateDownloadProcess = nil
+            try? FileManager.default.removeItem(at: stagingRoot)
+            try? FileManager.default.removeItem(at: jobURL)
+            updateTargetCandidate = nil
+            updateTargetSpec = nil
+            updateStagingRoot = nil
+            updateJobURL = nil
+            modelUpdateDownloadingID = nil
+            modelUpdateDownloadStatus = "更新失败"
+            modelUpdateDownloadError = "无法启动模型更新下载：\(error.localizedDescription)"
+            appendLog(modelUpdateDownloadError ?? "")
+        }
+    }
+
+    func cancelModelUpdateDownload() {
+        guard let process = updateDownloadProcess, modelUpdateDownloadingID != nil else { return }
+        updateDownloadCancellationRequested = true
+        modelUpdateDownloadStatus = "取消更新中…"
+        appendLog("正在取消模型更新下载…")
+        process.terminate()
+    }
+
+    private func handleModelUpdateDownloadLine(_ line: String) {
+        guard let data = line.data(using: .utf8),
+              let event = try? JSONDecoder().decode(BackendEvent.self, from: data) else { return }
+        if event.type == "error", let message = event.message {
+            modelUpdateDownloadError = message
+        } else if let message = event.message {
+            modelUpdateDownloadStatus = message
+        }
+    }
+
+    private func refreshModelUpdateDownloadProgress() {
+        guard let candidate = updateTargetCandidate,
+              let spec = updateTargetSpec,
+              let stagingRoot = updateStagingRoot else { return }
+        let total = max(candidate.estimatedBytes ?? 0, spec.downloadBytes)
+        let downloaded = ModelStore.directoryBytes(stagingRoot)
+        if total > 0 {
+            modelUpdateDownloadProgress = max(
+                modelUpdateDownloadProgress,
+                min(0.99, Double(downloaded) / Double(total))
+            )
+        }
+        let downloadedText = ByteCountFormatter.string(fromByteCount: downloaded, countStyle: .decimal)
+        let totalText = ByteCountFormatter.string(fromByteCount: total, countStyle: .decimal)
+        modelUpdateDownloadStatus = "正在下载模型更新：\(downloadedText) / \(totalText)"
+    }
+
+    private func finishModelUpdateDownload(exitCode: Int32, runID: UUID) {
+        guard runID == updateDownloadRunID else { return }
+        updateDownloadTimer?.invalidate()
+        updateDownloadTimer = nil
+        updateDownloadStdoutHandle?.readabilityHandler = nil
+        updateDownloadStderrHandle?.readabilityHandler = nil
+        updateDownloadStdoutReader?.flush()
+        updateDownloadStdoutHandle = nil
+        updateDownloadStderrHandle = nil
+        updateDownloadStdoutReader = nil
+        updateDownloadProcess = nil
+
+        let wasCancelled = updateDownloadCancellationRequested
+        let candidate = updateTargetCandidate
+        let spec = updateTargetSpec
+        let stagingRoot = updateStagingRoot
+        let jobURL = updateJobURL
+        let wasAppManaged = updateTargetWasAppManaged
+        let fileManager = FileManager.default
+
+        func cleanupFiles() {
+            if let stagingRoot { try? fileManager.removeItem(at: stagingRoot) }
+            if let jobURL { try? fileManager.removeItem(at: jobURL) }
+        }
+        func clearUpdateDownloadState() {
+            modelUpdateDownloadingID = nil
+            updateTargetCandidate = nil
+            updateTargetSpec = nil
+            updateStagingRoot = nil
+            updateJobURL = nil
+            updateDownloadCancellationRequested = false
+        }
+
+        if wasCancelled {
+            cleanupFiles()
+            modelUpdateDownloadStatus = "已取消模型更新（原模型未改动）"
+            modelUpdateDownloadError = nil
+            modelUpdateDownloadProgress = 0
+            appendLog("已取消模型更新下载")
+            clearUpdateDownloadState()
+            return
+        }
+
+        guard exitCode == 0 else {
+            cleanupFiles()
+            let tail = updateDownloadStderrBuffer
+                .tail(900)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = modelUpdateDownloadError
+                ?? (tail.isEmpty ? "模型更新下载进程退出（\(exitCode)）" : String(tail.suffix(260)))
+            modelUpdateDownloadStatus = "更新失败（原模型未改动）"
+            modelUpdateDownloadError = message
+            appendLog("模型更新下载失败：\(message)")
+            clearUpdateDownloadState()
+            return
+        }
+
+        guard let candidate,
+              let spec,
+              let stagingRoot,
+              let downloads = candidate.downloads,
+              !downloads.isEmpty else {
+            cleanupFiles()
+            modelUpdateDownloadStatus = "更新失败（原模型未改动）"
+            modelUpdateDownloadError = "更新任务信息丢失，未替换模型。"
+            appendLog("模型更新失败：更新任务信息丢失")
+            clearUpdateDownloadState()
+            return
+        }
+
+        let record = ModelUpdateStore.record(modelID: spec.id, downloads: downloads)
+        let backupRoot = modelUpdatesRootURL.appendingPathComponent(
+            "backup-\(runID.uuidString)",
+            isDirectory: true
+        )
+        do {
+            try ModelUpdateInstaller.apply(
+                stagingRoot: stagingRoot,
+                finalRoot: ModelStore.appManagedModelURL(for: spec),
+                backupRoot: backupRoot,
+                spec: spec,
+                record: record
+            )
+        } catch {
+            cleanupFiles()
+            modelUpdateDownloadStatus = "更新失败（原模型未改动）"
+            modelUpdateDownloadError = "替换模型失败：\(error.localizedDescription)"
+            appendLog("模型更新替换失败：\(error.localizedDescription)")
+            clearUpdateDownloadState()
+            return
+        }
+
+        cleanupFiles()
+        if let installed = ModelStore.scanAppManaged(spec) {
+            installedModels[spec.id] = installed
+        }
+        modelUpdateDownloadProgress = 1
+        modelUpdateDownloadStatus = "已更新并替换：\(spec.name)"
+        modelUpdateDownloadError = nil
+        modelUpdateCandidates.removeAll { $0.id == candidate.id }
+        modelUpdateCheckedAt = Date()
+        modelUpdateTargetModelID = spec.id
+        modelUpdateCurrentChecked = true
+        var message = "已更新并替换当前默认模型：\(spec.name)"
+        if !wasAppManaged {
+            message += "。旧 chatr_mlx 缓存保留，但 App 现在优先使用新版本。"
+        }
+        modelUpdateInstalledMessage = message
+        clearUpdateDownloadState()
+        appendLog("模型更新完成：\(spec.name)")
+        refreshModelState(promptIfNoModel: false)
+        runSystemCheck()
     }
 
     func generate() {
